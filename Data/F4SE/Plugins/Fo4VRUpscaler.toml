@@ -58,12 +58,13 @@ panelDistanceMeters = 1.0
 # diagnosticContinuousFrames in [Diagnostics]. Everything else applies without one.
 # ---------------------------------------------------------------------------
 
-# "auto" (means "ngx", NVIDIA DLSS), "ngx", "streamline", "ffx" or "null". Only auto and
-# ngx can run a reduced mode; with the others it falls back to dlaa. Restart to change.
+# "auto" (picks "fsr4" on AMD GPUs, "ngx" on NVIDIA GPUs), "ngx", "fsr4", "streamline",
+# "ffx" or "null". "auto", "ngx" and "fsr4" support both Native AA / DLAA and reduced modes.
+# Restart to change.
 backend = "auto"
 
-# Folder that nvngx_dlss.dll, NVIDIA's DLSS runtime, is loaded from. The mod ships the
-# runtime in this folder. The log names the path and version in use.
+# Folder that vendor runtime DLLs (nvngx_dlss.dll, amd_fidelityfx_loader_dx12.dll,
+# amd_fidelityfx_upscaler_dx12.dll) are loaded from. The log names the path and version in use.
 runtimeDir = "Data/F4SE/Plugins/Fo4VRUpscaler"
 
 # DLSS preset for every mode: "auto" or one letter. K is sharper than F and costs more
@@ -102,7 +103,8 @@ jitterSource = "engine"
 # Reserved; does nothing yet. DLSS sets the jitter sequence length.
 jitterPhaseOverride = 0
 
-# Reserved; does nothing yet.
+# Generates a conservative R8_UNORM HDR-spike reactive mask for FSR 4 (protects muzzle
+# flashes, sparks, and bright emissive reticles from ghosting). Live-toggleable.
 reactiveMask = true
 
 # Reserved; does nothing yet.

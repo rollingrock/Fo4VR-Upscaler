@@ -19,6 +19,7 @@ set(backend_headers
 	src/Upscaler/Backend/NgxD3D11.h
 	src/Upscaler/Backend/Streamline.h
 	src/Upscaler/Backend/FidelityFxD3D11.h
+	src/Upscaler/Backend/Fsr4D3D12Interop.h
 )
 
 set(backend_sources

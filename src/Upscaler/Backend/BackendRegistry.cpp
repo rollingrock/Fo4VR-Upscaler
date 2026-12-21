@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "Upscaler/Backend/FidelityFxD3D11.h"
+#include "Upscaler/Backend/Fsr4D3D12Interop.h"
 #include "Upscaler/Backend/NgxD3D11.h"
 #include "Upscaler/Backend/NullBackend.h"
 #include "Upscaler/Backend/Streamline.h"
@@ -22,7 +23,7 @@ namespace Upscaler::Backend
 	namespace
 	{
 		constexpr std::string_view kAuto = "auto";
-		constexpr std::string_view kProbeOrder = "ngx, streamline, ffx, null";
+		constexpr std::string_view kProbeOrder = "ngx, fsr4, streamline, ffx, null";
 
 		// Written once by Select on the load thread and read later from the render
 		// path, so it is atomic rather than a plain pointer.
@@ -54,11 +55,12 @@ namespace Upscaler::Backend
 		// Function-local so there is no static-initialisation-order question and the
 		// logger exists by the time any of these can run.
 		static NgxD3D11Backend s_ngx;
+		static Fsr4D3D12InteropBackend s_fsr4;
 		static StreamlineBackend s_streamline;
 		static FidelityFxD3D11Backend s_ffx;
 		static NullBackend s_null;
 
-		static IBackend* const s_all[] = { &s_ngx, &s_streamline, &s_ffx, &s_null };
+		static IBackend* const s_all[] = { &s_ngx, &s_fsr4, &s_streamline, &s_ffx, &s_null };
 		return { s_all, std::size(s_all) };
 	}
 

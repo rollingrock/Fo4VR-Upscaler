@@ -23,6 +23,7 @@
 
 #include <Windows.h>
 #include <d3d11.h>
+#include <dxgi.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -61,6 +62,23 @@ namespace Upscaler::HDRRoundTrip
 		std::atomic<bool> g_ffxReassembleEnabled{ false };
 		std::atomic<bool> g_ffxHandbackEnabled{ false };
 		std::atomic<bool> g_ffxContinuousEnabled{ false };
+		std::atomic<bool> g_fsr4Selected{ false };
+		std::atomic<bool> g_autoBackend{ false };
+		std::atomic<bool> g_autoBackendResolved{ false };
+
+		[[nodiscard]] std::string_view ActivePrimaryBackendName() noexcept
+		{
+			return g_fsr4Selected.load(std::memory_order_acquire) ? "fsr4"sv : "ngx"sv;
+		}
+
+		[[nodiscard]] bool IsPrimaryBackendPtr(std::uintptr_t a_backendPtr) noexcept
+		{
+			if (a_backendPtr == 0) {
+				return false;
+			}
+			return a_backendPtr == reinterpret_cast<std::uintptr_t>(Backend::Find("ngx"sv)) ||
+			       a_backendPtr == reinterpret_cast<std::uintptr_t>(Backend::Find("fsr4"sv));
+		}
 		std::atomic<std::uint64_t> g_configurationEpoch{ 0 };
 		std::atomic<std::uint64_t> g_activeConfigurationEntries{ 0 };
 		std::atomic<bool> g_configurationHadRawNgx{ false };
@@ -152,6 +170,48 @@ namespace Upscaler::HDRRoundTrip
 		std::atomic<bool> g_stereoSubrectsRequested{ false };
 		std::atomic<bool> g_stereoSubrects{ false };
 		std::atomic<std::uint32_t> g_stereoBackend{ static_cast<std::uint32_t>(StereoBackend::kNone) };
+
+		[[nodiscard]] std::uint32_t DetectDeviceVendorId(ID3D11Device* a_device) noexcept
+		{
+			if (!a_device) {
+				return 0u;
+			}
+			ComPtr<IDXGIDevice> dxgiDevice;
+			if (FAILED(a_device->QueryInterface(IID_PPV_ARGS(dxgiDevice.GetAddressOf()))) || !dxgiDevice) {
+				return 0u;
+			}
+			ComPtr<IDXGIAdapter> adapter;
+			if (FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) || !adapter) {
+				return 0u;
+			}
+			DXGI_ADAPTER_DESC desc{};
+			if (FAILED(adapter->GetDesc(&desc))) {
+				return 0u;
+			}
+			return desc.VendorId;
+		}
+
+		void ResolveAutoBackendFromDevice(ID3D11Device* a_device) noexcept
+		{
+			if (!a_device || !g_autoBackend.load(std::memory_order_acquire) ||
+				g_autoBackendResolved.load(std::memory_order_acquire)) {
+				return;
+			}
+			const std::uint32_t vendorId = DetectDeviceVendorId(a_device);
+			if (vendorId == 0u) {
+				return;
+			}
+			const bool pickFsr4 = (vendorId == 0x1002u);
+			g_fsr4Selected.store(pickFsr4, std::memory_order_release);
+			g_autoBackendResolved.store(true, std::memory_order_release);
+			if (pickFsr4) {
+				g_stereoSubrects.store(false, std::memory_order_release);
+				g_stereoBackend.store(static_cast<std::uint32_t>(StereoBackend::kFsr4), std::memory_order_release);
+			}
+			logger::info(FMT_STRING("backend auto-select: detected live D3D11 device vendor 0x{:04X} -> selected '{}'"),
+				vendorId,
+				pickFsr4 ? "fsr4"sv : "ngx"sv);
+		}
 		// Bit 63 locks the target at the first continuous attempt, same as before. Bit 62 is
 		// new: the product path has no target, and Configuration.cpp's mode-derivation block
 		// warns against expressing that as a sentinel number nobody can tell apart from a
@@ -1149,7 +1209,7 @@ namespace Upscaler::HDRRoundTrip
 			if (!owner.ownsBackendState) {
 				return;
 			}
-			if (owner.backend == reinterpret_cast<std::uintptr_t>(Backend::Find("ngx"sv))) {
+			if (IsPrimaryBackendPtr(owner.backend)) {
 				g_ngxTeardownPending.store(true, std::memory_order_release);
 			} else if (owner.backend == reinterpret_cast<std::uintptr_t>(Backend::Find("ffx"sv))) {
 				g_ffxTeardownPending.store(true, std::memory_order_release);
@@ -1372,7 +1432,7 @@ namespace Upscaler::HDRRoundTrip
 					const auto owner = Evaluate::Snapshot();
 					const auto lifecycle = Evaluate::LifecycleSnapshot();
 					if (owner.ownsBackendState &&
-						owner.backend == reinterpret_cast<std::uintptr_t>(Backend::Find("ngx"sv))) {
+						IsPrimaryBackendPtr(owner.backend)) {
 						g_recoveryTeardownTarget = RecoveryTeardownTarget::kNgx;
 						g_ngxTeardownCompleted.store(false, std::memory_order_release);
 					} else if (owner.ownsBackendState &&
@@ -2310,7 +2370,9 @@ namespace Upscaler::HDRRoundTrip
 		bool a_continuousUnbounded,
 		double a_foveationScale,
 		bool a_foveationMotion,
-		const FoveationProduct& a_product) noexcept
+		const FoveationProduct& a_product,
+		bool a_fsr4Selected,
+		bool a_autoBackend) noexcept
 	{
 		// Published unconditionally, even on the fail-closed paths below: a reload that
 		// only changes failSoft while the session is otherwise idle must still take effect.
@@ -2345,6 +2407,14 @@ namespace Upscaler::HDRRoundTrip
 		g_ffxReassembleEnabled.store(a_ffxReassembleEnabled, std::memory_order_release);
 		g_ffxHandbackEnabled.store(a_ffxHandbackEnabled, std::memory_order_release);
 		g_ffxContinuousEnabled.store(a_ffxContinuousEnabled, std::memory_order_release);
+		g_fsr4Selected.store(a_fsr4Selected, std::memory_order_release);
+		g_autoBackend.store(a_autoBackend, std::memory_order_release);
+		g_autoBackendResolved.store(!a_autoBackend || a_fsr4Selected, std::memory_order_release);
+		if (a_autoBackend && !a_fsr4Selected) {
+			if (ID3D11Device* const liveDevice = Engine::Device(); liveDevice) {
+				ResolveAutoBackendFromDevice(liveDevice);
+			}
+		}
 		g_nativeScopeEpisode.store(false, std::memory_order_release);
 		g_nativeJitterGateEpisode.store(false, std::memory_order_release);
 		g_nativeVetoEpisode.store(false, std::memory_order_release);
@@ -2365,16 +2435,17 @@ namespace Upscaler::HDRRoundTrip
 			const bool hasRawNgx = a_ngxCreateEnabled || a_ngxEvaluateEnabled || a_ngxReassembleEnabled ||
 			                       a_ngxHandbackEnabled || a_ngxContinuousEnabled;
 			Backend::IBackend* const stereoBackend = hasFfx    ? Backend::Find("ffx"sv) :
-			                                         hasRawNgx ? Backend::Find("ngx"sv) :
+			                                         hasRawNgx ? Backend::Find(ActivePrimaryBackendName()) :
 			                                                     Backend::Current();
 			const std::string_view backendName = stereoBackend ? stereoBackend->Name() : "none"sv;
 			const bool advertised = stereoBackend && stereoBackend->Probe(nullptr).supportsSubrects;
 			const bool effective = requestedSubrects && advertised;
-			const StereoBackend which = !stereoBackend          ? StereoBackend::kNone :
-			                            backendName == "ngx"sv  ? StereoBackend::kNgx :
-			                            backendName == "ffx"sv  ? StereoBackend::kFfx :
-			                            backendName == "null"sv ? StereoBackend::kNull :
-			                                                      StereoBackend::kOther;
+			const StereoBackend which = !stereoBackend           ? StereoBackend::kNone :
+			                            backendName == "ngx"sv   ? StereoBackend::kNgx :
+			                            backendName == "fsr4"sv  ? StereoBackend::kFsr4 :
+			                            backendName == "ffx"sv   ? StereoBackend::kFfx :
+			                            backendName == "null"sv  ? StereoBackend::kNull :
+			                                                       StereoBackend::kOther;
 			g_stereoSubrectsRequested.store(requestedSubrects, std::memory_order_release);
 			g_stereoSubrects.store(effective, std::memory_order_release);
 			g_stereoBackend.store(static_cast<std::uint32_t>(which), std::memory_order_release);
@@ -2486,7 +2557,7 @@ namespace Upscaler::HDRRoundTrip
 			g_ngxContinuousEnabled.load(std::memory_order_acquire);
 		const auto owner = Evaluate::Snapshot();
 		const bool ownsNgx = owner.ownsBackendState &&
-		                     owner.backend == reinterpret_cast<std::uintptr_t>(Backend::Find("ngx"sv));
+		                     IsPrimaryBackendPtr(owner.backend);
 		const bool ownsFfx = owner.ownsBackendState &&
 		                     owner.backend == reinterpret_cast<std::uintptr_t>(Backend::Find("ffx"sv));
 		// Which of the two releases a closed gate set earns. Plan §3.7: Shutdown and
@@ -2730,7 +2801,7 @@ namespace Upscaler::HDRRoundTrip
 			} else {
 				g_ngxTeardownAttempts.fetch_add(1, std::memory_order_relaxed);
 			}
-			const std::string_view backendName = runFfxTeardown ? "ffx"sv : "ngx"sv;
+			const std::string_view backendName = runFfxTeardown ? "ffx"sv : ActivePrimaryBackendName();
 			Backend::IBackend* const backend = Backend::Find(backendName);
 			const TeardownResult result = TeardownBackendIsolated(g_isolation, backend, false);
 			g_lastExceptionCode.store(result.exceptionCode, std::memory_order_relaxed);
@@ -2816,7 +2887,7 @@ namespace Upscaler::HDRRoundTrip
 			if (a_sourceLogical != 1 || a_destinationLogical != 3) {
 				return;
 			}
-			const std::string_view releasedName = runFfxViewsRelease ? "ffx"sv : "ngx"sv;
+			const std::string_view releasedName = runFfxViewsRelease ? "ffx"sv : ActivePrimaryBackendName();
 			Backend::IBackend* const released = Backend::Find(releasedName);
 			const TeardownResult result = TeardownBackendIsolated(g_isolation, released, true);
 			g_lastExceptionCode.store(result.exceptionCode, std::memory_order_relaxed);
@@ -2933,13 +3004,16 @@ namespace Upscaler::HDRRoundTrip
 			                        runFfxContinuous ? Gate::ffxContinuous :
 			                                           Gate::ffxEvaluate;
 			const bool isFfx = runFfxEvaluate || runFfxReassemble || runFfxHandback || runFfxContinuous;
+			if (!isFfx) {
+				ResolveAutoBackendFromDevice(g_device);
+			}
 			const auto runtimeSnapshot = g_ngxRuntimeDir.load(std::memory_order_acquire);
 			if (!isFfx && (!runtimeSnapshot || runtimeSnapshot->empty())) {
-				Disable(E_INVALIDARG, 0, "the selected NGX frame gate has no explicit runtimeDir snapshot", vendorGate);
+				Disable(E_INVALIDARG, 0, "the selected upscaler frame gate has no explicit runtimeDir snapshot", vendorGate);
 				return;
 			}
 			const std::string_view runtimeDir = isFfx ? std::string_view{} : std::string_view{ *runtimeSnapshot };
-			const std::string_view backendName = isFfx ? "ffx"sv : "ngx"sv;
+			const std::string_view backendName = isFfx ? "ffx"sv : ActivePrimaryBackendName();
 			Backend::IBackend* const backend = Backend::Find(backendName);
 			if (!backend) {
 				Disable(E_NOINTERFACE, 0, "the backend registry has no requested live-gate entry", vendorGate);
@@ -3005,7 +3079,8 @@ namespace Upscaler::HDRRoundTrip
 			// Phase 2a's fail-soft: a seam that failed this session asks for no crop, so DLAA
 			// reconstructs the whole eye as with the toggle at full eye.
 			const bool foveationFailedSoft = foveationPlan.product && TAAReplacement::FoveatedSeamFailedSoft();
-			const bool foveationAllowed = runNgxContinuous && productPath && !worldAdmissionGated && !foveationFailedSoft;
+			const bool isFsr4Primary = !isFfx && g_fsr4Selected.load(std::memory_order_acquire);
+			const bool foveationAllowed = runNgxContinuous && !isFsr4Primary && productPath && !worldAdmissionGated && !foveationFailedSoft;
 			const Foveation::Request foveationRequest = foveationAllowed ? Foveation::Unpack(foveationPacked) : Foveation::Request{};
 			const bool foveationHeld = foveationAllowed && Foveation::UnpackHeld(foveationPacked);
 			const std::uint32_t foveationGeneration = Foveation::UnpackGeneration(foveationPacked);
@@ -3021,8 +3096,8 @@ namespace Upscaler::HDRRoundTrip
 				// The private-evaluate gate leaves its result in the per-eye outputs,
 				// which exist only on the copy path, so its config clears the flag here:
 				// PrivateFrame runs inside the SEH arm and cannot copy the config itself.
-				if (!BuildNgxConfig(g_privateDesc, config, stereoSubrects && !runNgxEvaluate, foveationRequest)) {
-					Disable(E_INVALIDARG, 0, "NGX frame configuration did not match the startup dynamic-resolution and quality contract", vendorGate);
+				if (!BuildNgxConfig(g_privateDesc, config, stereoSubrects && !runNgxEvaluate && !isFsr4Primary, foveationRequest)) {
+					Disable(E_INVALIDARG, 0, "upscaler frame configuration did not match the startup dynamic-resolution and quality contract", vendorGate);
 					return;
 				}
 				// Phase 2a places each eye's box on its own projection centre.
@@ -5069,6 +5144,8 @@ namespace Upscaler::HDRRoundTrip
 			return "ngx"sv;
 		case StereoBackend::kFfx:
 			return "ffx"sv;
+		case StereoBackend::kFsr4:
+			return "fsr4"sv;
 		case StereoBackend::kNull:
 			return "null"sv;
 		case StereoBackend::kOther:

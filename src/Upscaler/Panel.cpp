@@ -1375,8 +1375,16 @@ namespace Upscaler::Panel
 			ImGui::TextUnformatted(exits.c_str());
 			ImGui::Separator();
 			Row("mode", a_modeSwitch.liveMode + "  (" + a_modeSwitch.modeSource + ")");
-			Row("backend", std::string(HDRRoundTrip::StereoBackendName(
-							   static_cast<HDRRoundTrip::StereoBackend>(isolation.stereoBackend))));
+			const auto stereoBackend = static_cast<HDRRoundTrip::StereoBackend>(isolation.stereoBackend);
+			std::string backendText(HDRRoundTrip::StereoBackendName(stereoBackend));
+			if (stereoBackend == HDRRoundTrip::StereoBackend::kFsr4 ||
+				stereoBackend == HDRRoundTrip::StereoBackend::kFfx) {
+				const auto reported = Evaluate::ReportedPreset();
+				if (!reported.empty() && reported != "none" && reported != "unreported") {
+					backendText += " (" + reported + ")";
+				}
+			}
+			Row("backend", backendText);
 			// The bucket rides the preset row rather than taking one of its own: a row
 			// added here pushes every control below it down, and a control off the bottom
 			// of the texture is one the laser can no longer reach. Only the bucket the
