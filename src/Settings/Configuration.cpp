@@ -1,8 +1,10 @@
 #include "Settings/Configuration.h"
 
+#include "Upscaler/Backend/Fsr4D3D12Interop.h"
 #include "Upscaler/CompositeScale.h"
 #include "Upscaler/DepthResolve.h"
 #include "Upscaler/DynamicResolution.h"
+#include "Upscaler/Engine.h"
 #include "Upscaler/FoveationPolicy.h"
 #include "Upscaler/HDRRoundTrip.h"
 #include "Upscaler/Hooks.h"
@@ -33,6 +35,9 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+
+#include <dxgi1_2.h>
+#include <wrl/client.h>
 
 namespace Configuration
 {
@@ -67,6 +72,72 @@ namespace Configuration
 		// 0 means never - RuntimeModeOverrideEpoch is 1 on a session's first
 		// SetRuntimeModeOverride call, so this never collides with "never processed".
 		std::atomic<std::uint64_t> g_processedOverrideEpoch{ 0 };
+
+		constexpr std::uint32_t kVendorAmd = 0x1002u;
+		std::atomic<std::uint32_t> g_cachedVendorId{ 0 };
+
+		[[nodiscard]] std::uint32_t QueryAdapterVendorIdFromDevice(ID3D11Device* a_device) noexcept
+		{
+			if (!a_device) {
+				return 0u;
+			}
+			Microsoft::WRL::ComPtr<IDXGIDevice> dxgiDevice;
+			if (FAILED(a_device->QueryInterface(IID_PPV_ARGS(dxgiDevice.GetAddressOf()))) || !dxgiDevice) {
+				return 0u;
+			}
+			Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+			if (FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) || !adapter) {
+				return 0u;
+			}
+			DXGI_ADAPTER_DESC desc{};
+			if (FAILED(adapter->GetDesc(&desc))) {
+				return 0u;
+			}
+			return desc.VendorId;
+		}
+
+		[[nodiscard]] std::uint32_t PrimaryAdapterVendorId() noexcept
+		{
+			// Never permanently cache 0: at plugin load time DXGI may not be ready yet
+			// (CreateDXGIFactory1 returns DXGI_ERROR_INVALID_CALL 0x887A0001 on some VR setups).
+			if (const auto cached = g_cachedVendorId.load(std::memory_order_acquire); cached != 0u) {
+				return cached;
+			}
+
+			std::uint32_t found = QueryAdapterVendorIdFromDevice(Upscaler::Engine::Device());
+			if (found == 0u) {
+				Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+				if (SUCCEEDED(::CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()))) && factory) {
+					Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+					for (UINT i = 0; factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++i) {
+						DXGI_ADAPTER_DESC1 desc{};
+						if (FAILED(adapter->GetDesc1(&desc))) {
+							continue;
+						}
+						if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) {
+							continue;
+						}
+						if (desc.VendorId != 0u) {
+							found = desc.VendorId;
+							break;
+						}
+					}
+				}
+			}
+
+			if (found != 0u) {
+				g_cachedVendorId.store(found, std::memory_order_release);
+			}
+			return found;
+		}
+
+		[[nodiscard]] std::string_view ResolveEffectiveBackend(std::string_view a_requested) noexcept
+		{
+			if (a_requested == "auto"sv) {
+				return PrimaryAdapterVendorId() == kVendorAmd ? "fsr4"sv : "ngx"sv;
+			}
+			return a_requested;
+		}
 
 		[[nodiscard]] std::string LiveModeOr(std::string_view a_fallback)
 		{
@@ -167,6 +238,7 @@ namespace Configuration
 			bool failSoft = false;
 			std::string mode;
 			std::string backend;
+			bool reactiveMask = true;
 			std::int64_t hotkeyToggleVk = 0;
 			std::int64_t hotkeyCompareVk = 0;
 			std::int64_t hotkeyPanelVk = 0;
@@ -217,6 +289,7 @@ namespace Configuration
 			// Compared through the resolved mode instead, which is what actually runs: a
 			// refused switch moves the setting but not the session.
 			a_snapshot.mode.clear();
+			a_snapshot.reactiveMask = false;
 			return a_snapshot;
 		}
 
@@ -243,6 +316,7 @@ namespace Configuration
 			a_settings.panelDistanceMeters = {};
 			a_settings.panelAnchor = {};
 			a_settings.mode = {};
+			a_settings.reactiveMask = {};
 			a_settings.logLevel = {};
 			return a_settings;
 		}
@@ -337,6 +411,7 @@ namespace Configuration
 				snapshot->failSoft = *Settings::failSoft;
 				snapshot->mode = *Settings::mode;
 				snapshot->backend = *Settings::backend;
+				snapshot->reactiveMask = *Settings::reactiveMask;
 				snapshot->hotkeyToggleVk = *Settings::hotkeyToggleVk;
 				snapshot->hotkeyCompareVk = *Settings::hotkeyCompareVk;
 				snapshot->hotkeyPanelVk = *Settings::hotkeyPanelVk;
@@ -695,6 +770,10 @@ namespace Configuration
 			// and TAAReplacement::ConfigureImpl's "requested live change ignored" branches
 			// fire on a value equal to the one latched, never a different one.
 			const bool continuousUnbounded = productMode;
+			const std::string_view resolvedBackend = ResolveEffectiveBackend(snapshot.backend);
+			const bool autoBackend = snapshot.backend == "auto"sv;
+			const bool fsr4Selected = resolvedBackend == "fsr4"sv;
+			Upscaler::Backend::Fsr4D3D12InteropBackend::SetAutoReactiveMaskEnabled(snapshot.reactiveMask);
 			if (productMode) {
 				qualityInput = effectiveMode;
 				// Unconditional: Settings::Validate() forces mode to "off" whenever
@@ -705,17 +784,12 @@ namespace Configuration
 				// DLAA's ratio is 1.0 - no reduced-world bracket to arm, same reasoning as
 				// the renderScale guard below for the diagnostic path.
 				dynamicResolutionInput = effectiveMode != "dlaa"sv;
-				if (snapshot.backend == "ffx"sv) {
-					ffxContinuousInput = true;
-					ngxContinuousInput = false;
-				} else if (snapshot.backend == "ngx"sv || snapshot.backend == "auto"sv) {
-					// "auto" resolves to ngx here and only here: every acceptance run to date
-					// has used NGX, and there is no device to probe an SDK's real availability
-					// against at the settings-apply layer (plugin load included, before the
-					// engine has created one). A capability-driven fallback to ffx belongs
-					// where the device exists - open, not attempted here.
+				if (fsr4Selected || autoBackend || resolvedBackend == "ngx"sv) {
 					ngxContinuousInput = true;
 					ffxContinuousInput = false;
+				} else if (resolvedBackend == "ffx"sv) {
+					ffxContinuousInput = true;
+					ngxContinuousInput = false;
 				} else {
 					// "streamline" and "null" are not wired into the continuous gate at all;
 					// mode reports configured and productMode is true, but neither vendor flag
@@ -962,7 +1036,9 @@ namespace Configuration
 																										3u,
 						snapshot.foveationPeriphery == "raw"sv,
 						static_cast<std::uint32_t>((std::clamp)(snapshot.foveationResetFadeFrames, std::int64_t(0), std::int64_t(Upscaler::Foveation::kMaxResetFadeFrames))),
-					})) {
+					},
+					fsr4Selected,
+					autoBackend)) {
 				return false;
 			}
 			// Atomic intent only. Query creation, collection and release are deferred to

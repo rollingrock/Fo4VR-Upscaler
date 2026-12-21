@@ -177,6 +177,7 @@ namespace Upscaler::HDRRoundTrip
 		kNone,
 		kNgx,
 		kFfx,
+		kFsr4,
 		kNull,
 		kOther,
 	};
@@ -582,7 +583,9 @@ namespace Upscaler::HDRRoundTrip
 		// honoured on the DLAA product only, and refused out loud anywhere else.
 		double a_foveationScale = 1.0,
 		bool a_foveationMotion = false,
-		const FoveationProduct& a_product = {}) noexcept;
+		const FoveationProduct& a_product = {},
+		bool a_fsr4Selected = false,
+		bool a_autoBackend = false) noexcept;
 
 	// The foveated measurement build's cycle hotkey: one press steps the crop through
 	// Foveation::kCycle (whole eye, 75%, 60%, 50%, 60% moving). Runtime only - it writes no

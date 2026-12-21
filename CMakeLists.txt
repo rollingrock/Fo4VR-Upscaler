@@ -199,6 +199,7 @@ if(UPSCALER_ENABLE_FFX)
 endif()
 
 add_subdirectory(cmake/ffx-backend)
+add_subdirectory(cmake/fsr4-backend)
 
 # ---- Backend library ----
 # Deliberately links neither CommonLibF4 nor F4SE. The point of the seam is that a
@@ -215,7 +216,7 @@ add_library(
 
 target_compile_features(upscaler_backends PRIVATE cxx_std_23)
 target_include_directories(upscaler_backends PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(upscaler_backends PUBLIC upscaler_ffx_backend spdlog::spdlog d3d11.lib dxgi.lib)
+target_link_libraries(upscaler_backends PUBLIC upscaler_ffx_backend upscaler_fsr4_backend spdlog::spdlog d3d11.lib dxgi.lib)
 
 include(cmake/FindNgxSdk.cmake)
 

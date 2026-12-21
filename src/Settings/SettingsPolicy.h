@@ -31,13 +31,12 @@ namespace Settings::Policy
 	}
 
 	// Which backend values the product path actually reconstructs a reduced world with.
-	// Configuration.cpp routes "ngx"/"auto" into the raw-NGX continuous gate; "ffx" arms
-	// the FSR gate whose engine handback refuses itself per frame while the engine
-	// rasterizes a reduced viewport (FSR's NativeAA path has no reduced-input
-	// transaction), and "streamline"/"null" are not wired into either gate at all.
+	// Configuration.cpp routes "ngx"/"auto" (NVIDIA) and "fsr4"/"auto" (AMD) into
+	// reduced-input reconstruction; "ffx" (DX11 FSR 3.1) stays NativeAA-only, and
+	// "streamline"/"null" are not wired into either gate at all.
 	[[nodiscard]] constexpr bool BackendReconstructsReducedWorld(std::string_view a_backend) noexcept
 	{
-		return a_backend == "ngx"sv || a_backend == "auto"sv;
+		return a_backend == "ngx"sv || a_backend == "auto"sv || a_backend == "fsr4"sv;
 	}
 
 	// A reduced mode beside a backend that cannot reconstruct it downscales the world for
@@ -345,6 +344,7 @@ namespace Settings::Policy
 			       ResolveBackendRefusal("off"sv, "null"sv) == "off"sv &&
 			       ResolveBackendRefusal("dlaa"sv, "ffx"sv) == "dlaa"sv &&
 			       ResolveBackendRefusal("performance"sv, "ngx"sv) == "performance"sv &&
+			       ResolveBackendRefusal("performance"sv, "fsr4"sv) == "performance"sv &&
 			       ResolveBackendRefusal("performance"sv, "auto"sv) == "performance"sv;
 		}
 

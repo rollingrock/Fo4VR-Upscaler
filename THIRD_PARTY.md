@@ -20,6 +20,7 @@ text of every component it contains in `F4SE/Plugins/Fo4VRUpscaler/NOTICES.txt`.
 | devbench API glue (`src/DevBenchClient/DevBenchAPI.*`) | `rollingrock/devbench` `01e33302a8fd` | MIT | Optional devbench tool registration, off by default. Unmodified, with its licence beside it. |
 | AMD FidelityFX FSR 1 RCAS | FidelityFX SDK DX11 fork `e65b2530631f` | MIT | Sharpen kernel, rewritten in our HLSL in `src/Upscaler/SharpenShader.h`, which carries AMD's notice. |
 | OpenXR SDK headers (`external/openxr`) | `release-1.1.36` (`8899a91c17ce`) | Apache-2.0 OR MIT; MIT selected | The OpenXR panel layer, `Fo4VRUpscalerOpenXR.dll`. No OpenXR loader is linked or shipped. |
+| AMD FidelityFX API headers (`external/ffx-api`) | FidelityFX SDK 2.4.0 | MIT | Header-only DX12 FFX API declarations for the `fsr4` DX11-to-DX12 interop backend. Runtime DLLs (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`) are loaded dynamically at runtime and are not committed to this repository. |
 
 Also declared in `vcpkg.json` but not referenced by the plugin's source: args 6.4.6
 (MIT), boost-stl-interfaces 1.84.0 (BSL-1.0), frozen 1.1.1 (Apache-2.0), nowide 11.3.0
